@@ -48,6 +48,9 @@ def _request(method: str, path: str, payload: dict | None = None,
             return e.code, json.loads(body)
         except json.JSONDecodeError:
             return e.code, {"error": body}
+    except urllib.error.URLError as exc:
+        # web 短暂不可用（如重启）：返回 code=0 让调用方重试，worker 不退出
+        return 0, {"error": f"web unreachable: {exc}"}
 
 
 def _heartbeat_loop() -> None:
@@ -128,15 +131,24 @@ def run() -> int:
                 break
             continue
 
-        code, body = _request(
-            "POST",
-            f"/api/tasks/{task['id']}/finish",
-            {"worker_id": WORKER_ID, "artifact": artifact},
-        )
-        if code == 200:
-            print(f"[{WORKER_ID}] published {artifact}", flush=True)
-        else:
+        # 上报发布；成品已原子落盘且服务端发布幂等，网络抖动/web 重启时
+        # 原地重试即可，不会重复计数。409 表示任务已不在可发布状态（如被
+        # 回收为中断），不再重试，进入下一轮认领。
+        payload = {"worker_id": WORKER_ID, "artifact": artifact}
+        while not _shutdown.is_set():
+            code, body = _request(
+                "POST", f"/api/tasks/{task['id']}/finish", payload
+            )
+            if code == 200:
+                print(f"[{WORKER_ID}] published {artifact}", flush=True)
+                break
+            if code == 0:
+                print(f"[{WORKER_ID}] publish unreachable, retry: {body}",
+                      flush=True)
+                _shutdown.wait(POLL_INTERVAL)
+                continue
             print(f"[{WORKER_ID}] publish failed {code}: {body}", flush=True)
+            break
 
     print(f"[{WORKER_ID}] stopped", flush=True)
     return 0

@@ -228,6 +228,9 @@ class _Request:
         self._raw = environ["wsgi.input"].read(length) if length else b""
         parsed = urllib.parse.parse_qs(self._raw.decode())
         self.form = {k: v[0] for k, v in parsed.items()}
+        # Flask 的 request.args（query string）子集：本项目只用单值 .get
+        qs = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
+        self.args = {k: v[0] for k, v in qs.items()}
 
     def get_json(self, force=False):
         return _json.loads(self._raw.decode())
@@ -317,7 +320,9 @@ class Flask:
         with open(os.path.join(self._find_template_dir(), name), encoding="utf-8") as f:
             return _Template(f.read(), self.jinja_env.globals).render(**ctx)
 
-    def run(self, host="127.0.0.1", port=5000):
+    def run(self, host="127.0.0.1", port=5000, **kwargs):
+        # 真 Flask 的 run 还接受 threaded/debug 等参数；垫片服务器本身
+        # 已用 ThreadingMixIn 多线程，这里忽略其余选项。
         import socketserver
 
         class ThreadingWSGIServer(socketserver.ThreadingMixIn,

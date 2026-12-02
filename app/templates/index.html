@@ -2,7 +2,6 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="refresh" content="3">
   <title>日志归档值班台</title>
   <style>
     body { font-family: -apple-system, "Segoe UI", "PingFang SC", sans-serif; margin: 24px; color: #1f2937; }
@@ -24,21 +23,55 @@
     form { display: inline-block; margin-right: 8px; }
     .muted { color: #6b7280; font-size: 12px; }
     code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; }
+    .recon-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: #f9fafb; border: 1px solid #d1d5db; border-radius: 8px;
+      padding: 12px 16px; margin: 8px 0 4px; }
+    .recon-form label { font-size: 13px; color: #374151; display: flex; align-items: center; gap: 6px; }
+    .recon-form input[type=number] { width: 110px; padding: 6px 8px; border: 1px solid #9ca3af; border-radius: 6px; font-size: 14px; }
+    .recon-form button { padding: 7px 18px; border: 0; border-radius: 6px; background: #1d4ed8; color: #fff; font-size: 14px; cursor: pointer; }
+    .recon-form button:hover { background: #1e40af; }
+    .recon-arrow { font-size: 18px; color: #6b7280; }
+    .recon-link { font-size: 13px; }
+    .START { color: #1d4ed8; font-weight: 600; }
+    .PUBLISH { color: #047857; font-weight: 600; }
+    .INTERRUPT { color: #b91c1c; font-weight: 700; }
+    .recon-error { color: #b91c1c; font-weight: 600; font-size: 13px; margin-top: 6px; }
+    .recon-summary { font-size: 13px; margin: 8px 0; }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+    .badge.START { background: #dbeafe; }
+    .badge.PUBLISH { background: #d1fae5; }
+    .badge.INTERRUPT { background: #fee2e2; }
   </style>
 </head>
 <body>
   <h1>日志归档值班台</h1>
-  <p class="muted">页面每 3 秒自动刷新；累计归档数与在途压缩数取自同一时点快照
+  <p class="muted">页面每 3 秒自动刷新；累计归档数、在途压缩数与对账编号
+    （<code>archiver_reconcile_seq</code>）取自同一时点快照
     （<code>archiver_snapshot_timestamp_seconds</code>）。快照时间：
     {{ "%.3f"|format(snap.timestamp) }}</p>
 
   <div class="cards">
     <div class="card"><div class="num">{{ snap.archived_total }}</div><div class="label">累计归档数（已开放下载，重启保留，每任务只计一次）</div></div>
     <div class="card"><div class="num">{{ snap.inflight }}</div><div class="label">正在压缩（在途任务数）</div></div>
+    <div class="card"><div class="num">{{ snap.reconcile_seq }}</div><div class="label">对账编号（每次实际开工/发布/中断 +1，重启保留）</div></div>
     <div class="card"><div class="num">{{ snap.pending }}</div><div class="label">排队中</div></div>
     <div class="card"><div class="num">{{ snap.interrupted }}</div><div class="label">中断（强停时未发布）</div></div>
     <div class="card"><div class="num">{{ snap.done }}</div><div class="label">成品数</div></div>
   </div>
+
+  <h2>对账查账：输入两次抓取的对账编号</h2>
+  <p class="muted">两次抓取的在途数可能相同，但中间可能“一份刚归档、另一份刚开工”。
+    从 <a href="/metrics" target="_blank">/metrics</a>（或上方卡片）记下较早一次的
+    <code>archiver_reconcile_seq</code> 与较晚一次的编号，输入后按生效顺序列出
+    <strong>前一个之后、到后一个为止</strong>的开工 / 发布 / 中断，注明任务号与归档进程；
+    重复上报不添记录，同一任务在两次抓取之间开工又结束会列全。</p>
+  <form method="get" action="/reconcile" class="recon-form">
+    <label>较早编号（第一次抓取）<input type="number" name="from" min="0" step="1" placeholder="如 12" required></label>
+    <span class="recon-arrow">→</span>
+    <label>较晚编号（第二次抓取）<input type="number" name="to" min="0" step="1" placeholder="如 15" required></label>
+    <button type="submit">查账</button>
+    <a class="recon-link" href="/reconcile">打开对账页</a>
+  </form>
 
   <h2>归档进程（可分别强停 / 重启）</h2>
   <table>
@@ -95,6 +128,29 @@
     {% endfor %}
   </table>
 
-  <p><a href="/metrics" target="_blank">查看 /metrics（Prometheus 指标）</a></p>
+  <p><a href="/reconcile">对账查账页（两个对账编号）</a> ｜
+     <a href="/metrics" target="_blank">查看 /metrics（Prometheus 指标，含 archiver_reconcile_seq）</a></p>
+
+  <script>
+    // 值班看板每 3 秒自动刷新；焦点在输入框/下拉/按钮上（如正在输入两个
+    // 对账编号）时暂停刷新，避免页面重载丢掉已填内容；失焦后恢复。
+    (function () {
+      var interacting = false;
+      function isControl(el) {
+        return el && el.tagName &&
+          (el.tagName === "INPUT" || el.tagName === "SELECT" ||
+           el.tagName === "TEXTAREA" || el.tagName === "BUTTON");
+      }
+      document.addEventListener("focusin", function (e) {
+        if (isControl(e.target)) { interacting = true; }
+      });
+      document.addEventListener("focusout", function () {
+        setTimeout(function () { interacting = false; }, 300);
+      });
+      setInterval(function () {
+        if (!interacting) { window.location.reload(); }
+      }, 3000);
+    })();
+  </script>
 </body>
 </html>

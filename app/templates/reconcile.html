@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>对账查账 · 日志归档值班台</title>
+  <style>
+    body { font-family: -apple-system, "Segoe UI", "PingFang SC", sans-serif; margin: 24px; color: #1f2937; }
+    h1 { font-size: 20px; }
+    h2 { font-size: 16px; margin-top: 28px; }
+    table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: 13px; }
+    th, td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f3f4f6; }
+    code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; }
+    .muted { color: #6b7280; font-size: 12px; }
+    a { color: #1d4ed8; }
+    .recon-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: #f9fafb; border: 1px solid #d1d5db; border-radius: 8px;
+      padding: 12px 16px; margin: 12px 0; }
+    .recon-form label { font-size: 13px; color: #374151; display: flex; align-items: center; gap: 6px; }
+    .recon-form input[type=number] { width: 120px; padding: 6px 8px; border: 1px solid #9ca3af; border-radius: 6px; font-size: 14px; }
+    .recon-form button { padding: 7px 18px; border: 0; border-radius: 6px; background: #1d4ed8; color: #fff; font-size: 14px; cursor: pointer; }
+    .recon-form button:hover { background: #1e40af; }
+    .recon-arrow { font-size: 18px; color: #6b7280; }
+    .recon-error { color: #b91c1c; font-weight: 600; font-size: 13px; margin: 8px 0; }
+    .recon-summary { font-size: 13px; margin: 10px 0 2px; }
+    .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+    .badge.START { background: #dbeafe; color: #1d4ed8; font-weight: 600; }
+    .badge.PUBLISH { background: #d1fae5; color: #047857; font-weight: 600; }
+    .badge.INTERRUPT { background: #fee2e2; color: #b91c1c; font-weight: 700; }
+    .seq-cell { font-weight: 700; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  </style>
+</head>
+<body>
+  <h1>对账查账 <span class="muted">· 日志归档值班台</span></h1>
+  <p class="muted">
+    <a href="/">← 返回值班台</a> ｜ 当前最新对账编号：<code>{{ recon.latest_seq }}</code>
+    （与累计归档数、在途数同属一个已提交快照，见
+    <a href="/metrics" target="_blank">/metrics 的 archiver_reconcile_seq</a>）
+  </p>
+
+  <p class="muted">
+    用法：在两次抓取（或两次查看 /metrics）时分别记下对账编号 A（较早）与 B（较晚），
+    查询区间为 <code>A &lt; seq ≤ B</code>——即<strong>前一个编号之后、到后一个编号为止</strong>
+    实际生效的开工、发布与中断，按生效顺序排列。编号是持久化事件流的序号，
+    服务重启后仍可用原编号查账；重复上报不产生记录。
+  </p>
+
+  <form method="get" action="/reconcile" class="recon-form">
+    <label>较早编号 A（第一次抓取）
+      <input type="number" name="from" min="0" step="1" value="{{ recon.from_value }}" placeholder="如 12" required>
+    </label>
+    <span class="recon-arrow">→</span>
+    <label>较晚编号 B（第二次抓取）
+      <input type="number" name="to" min="0" step="1" value="{{ recon.to_value }}" placeholder="如 15" required>
+    </label>
+    <button type="submit">查账</button>
+    <a href="/api/reconcile?from=0&amp;to={{ recon.latest_seq }}" target="_blank">以 JSON 查看全部</a>
+  </form>
+
+  {% if recon.error %}
+    <div class="recon-error">输入有误：{{ recon.error }}</div>
+  {% endif %}
+
+  {% if recon.queried %}
+    <div class="recon-summary">
+      查询区间 <code>({{ recon.from_seq }}, {{ recon.to_seq }}]</code>
+      共 <strong>{{ recon.count }}</strong> 条实际生效变化：
+      <span class="badge START">开工 {{ recon.counts.START }}</span>
+      <span class="badge PUBLISH">发布 {{ recon.counts.PUBLISH }}</span>
+      <span class="badge INTERRUPT">中断 {{ recon.counts.INTERRUPT }}</span>
+    </div>
+
+    <table>
+      <tr>
+        <th>对账编号</th><th>生效时间</th><th>变化</th><th>任务号</th>
+        <th>归档进程</th><th>样例日志 / 备注</th>
+      </tr>
+      {% for ev in recon.events %}
+      <tr>
+        <td class="seq-cell">{{ ev.seq }}</td>
+        <td>{{ time_str(ev.ts) }}</td>
+        <td><span class="badge {{ ev.kind }}">{{ event_label(ev.kind) }}（{{ ev.kind }}）</span></td>
+        <td><code>{{ ev.task_id }}</code></td>
+        <td>{% if ev.worker_id %}<code>{{ ev.worker_id }}</code>{% else %}—{% endif %}</td>
+        <td>
+          {{ ev.source_file }}
+          {% if ev.detail %}<br><span class="muted">{{ ev.detail }}</span>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">
+        该区间内没有实际生效的开工 / 发布 / 中断（两次抓取之间任务状态未发生有效变化，
+        或编号区间选择有误）。
+      </td></tr>
+      {% endfor %}
+    </table>
+  {% else %}
+    <p class="muted">输入两个编号后点击“查账”；也可直接访问
+      <code>/api/reconcile?from=A&amp;to=B</code> 获取 JSON。</p>
+  {% endif %}
+</body>
+</html>

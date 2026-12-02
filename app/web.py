@@ -13,6 +13,9 @@ app = Flask(__name__)
 app.jinja_env.globals["time_str"] = lambda ts: time.strftime(
     "%Y-%m-%d %H:%M:%S", time.localtime(ts)
 )
+app.jinja_env.globals["event_label"] = lambda kind: config.EVENT_LABELS.get(
+    kind, kind
+)
 
 
 @app.before_request
@@ -44,6 +47,72 @@ def index():
         samples=list(config.SAMPLE_LOGS),
         workers=config.WORKER_IDS,
     )
+
+
+def _parse_reconcile_pair() -> tuple[int, int, str]:
+    """从 query string 解析两个对账编号；返回 (from, to, error)。"""
+    raw_from = request.args.get("from", "")
+    raw_to = request.args.get("to", "")
+    try:
+        frm = int(raw_from)
+        to = int(raw_to)
+    except (TypeError, ValueError):
+        return 0, 0, "对账编号必须是 /metrics 给出的整数（archiver_reconcile_seq）"
+    if frm < 0 or to < 0:
+        return frm, to, "对账编号不能为负数"
+    if frm > to:
+        return frm, to, "起始编号应取自较早一次抓取，不能大于结束编号"
+    return frm, to, ""
+
+
+@app.route("/reconcile")
+def reconcile_page():
+    """值班对账页：输入两个对账编号，列出区间内生效的开工/发布/中断。"""
+    snap = db.snapshot()  # 与 /metrics、首页同一 snapshot 语义，顺带得到最新编号
+    raw_from = request.args.get("from", "")
+    raw_to = request.args.get("to", "")
+    recon = {
+        "from_value": raw_from,
+        "to_value": raw_to,
+        "from_seq": None,
+        "to_seq": None,
+        "events": [],
+        "count": 0,
+        "counts": {},
+        "error": "",
+        "queried": False,
+        "latest_seq": snap["reconcile_seq"],
+    }
+    if raw_from != "" or raw_to != "":
+        frm, to, error = _parse_reconcile_pair()
+        if error:
+            recon["error"] = error
+        else:
+            result = db.query_reconcile(frm, to)
+            recon.update(
+                from_seq=frm,
+                to_seq=to,
+                events=result["events"],
+                count=result["count"],
+                counts=result["counts"],
+                queried=True,
+            )
+    return render_template("reconcile.html", recon=recon, snap=snap)
+
+
+@app.get("/api/reconcile")
+def api_reconcile():
+    """对账 JSON API：GET /api/reconcile?from=A&to=B，返回 (A,B] 事件流。"""
+    frm_raw = request.args.get("from")
+    to_raw = request.args.get("to")
+    try:
+        frm = int(frm_raw)
+        to = int(to_raw)
+    except (TypeError, ValueError):
+        abort(400, "from and to must be integer reconcile numbers")
+    if frm < 0 or to < 0 or frm > to:
+        abort(400, "require 0 <= from <= to")
+    return jsonify(db.query_reconcile(frm, to))
 
 
 @app.route("/tasks", methods=["POST"])
@@ -163,6 +232,12 @@ def metrics():
         "# HELP archiver_archived_total Total tasks published for download (persisted).",
         "# TYPE archiver_archived_total counter",
         f"archiver_archived_total {snap['archived_total']}",
+        "# HELP archiver_reconcile_seq Reconciliation number: high-water mark of the "
+        "persisted effective-event stream (start/publish/interrupt). It is read from "
+        "the same committed snapshot as archived_total and inflight; query "
+        "/reconcile?from=N&to=M for events in (N, M].",
+        "# TYPE archiver_reconcile_seq gauge",
+        f"archiver_reconcile_seq {snap['reconcile_seq']}",
         "# HELP archiver_inflight_tasks Tasks currently being compressed.",
         "# TYPE archiver_inflight_tasks gauge",
         f"archiver_inflight_tasks {snap['inflight']}",
@@ -198,4 +273,10 @@ def create_app() -> Flask:
 
 
 if __name__ == "__main__":
-    create_app().run(host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
+    # threaded=True：值班页/对账查询与两个 worker 的心跳、认领、上报并发处理，
+    # 对账短读不会堵住归档进程的 HTTP 交互（垫片服务器本身也是多线程）。
+    create_app().run(
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", "8000")),
+        threaded=True,
+    )

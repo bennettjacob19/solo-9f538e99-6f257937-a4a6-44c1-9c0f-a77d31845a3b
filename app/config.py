@@ -24,3 +24,14 @@ PENDING = "PENDING"
 COMPRESSING = "COMPRESSING"
 DONE = "DONE"
 INTERRUPTED = "INTERRUPTED"
+
+# 对账事件类型（只记录实际生效的状态变化，重复上报不产生事件）
+EVENT_START = "START"            # worker 认领任务：PENDING -> COMPRESSING（开工）
+EVENT_PUBLISH = "PUBLISH"        # 成品原子落盘后发布：COMPRESSING -> DONE（发布）
+EVENT_INTERRUPT = "INTERRUPT"    # 僵尸回收：COMPRESSING -> INTERRUPTED（中断）
+
+EVENT_LABELS = {
+    EVENT_START: "开工",
+    EVENT_PUBLISH: "发布",
+    EVENT_INTERRUPT: "中断",
+}
